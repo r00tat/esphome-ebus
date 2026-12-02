@@ -19,16 +19,13 @@
 #include <cstdint>
 #include <vector>
 
+#include "vaillant_value.h"
+
 namespace esphome {
 namespace vaillant {
 
-enum class B51ACodec : uint8_t {
-  F32,    // 4 bytes, IEEE 754 little-endian
-  U8,     // 1 byte unsigned
-  INT8,   // 1 byte signed
-  U16,    // 2 bytes unsigned little-endian
-  INT16,  // 2 bytes signed little-endian
-};
+// The B51A value codecs are the shared heat-pump codecs (see vaillant_value.h).
+using B51ACodec = ValueCodec;
 
 struct B51AReply {
   bool answered{false};      // reply carried the IDX echo and the 0x08 marker

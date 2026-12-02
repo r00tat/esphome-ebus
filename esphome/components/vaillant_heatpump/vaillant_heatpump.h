@@ -2,13 +2,21 @@
 
 // Vaillant heat-pump register component.
 //
-// Two read-only selector families on the same heat pump interface unit:
+// Read-only services on the heat pump interface unit (HMU, 0x08) and the
+// hydraulic tower (VWZ, 0x76):
 //   B509 (PB=0xB5 SB=0x09): `54 02 00 <REG> <TYPE>` -> `02 01 <REG> <TYPE> <value>`
 //   B51A (PB=0xB5 SB=0x1A): `05 <IDX> <SUBGROUP> <REG>` -> `<IDX> 08 <CLASS> <value>`
+//   records (B511 status, B503 errors): `<request bytes>` -> fixed-layout reply,
+//   one entity per field (offset + codec)
+//
+// Entities that read the same telegram share one query: a B511 status record
+// with six fields costs one bus transaction per poll cycle, not six.
 //
 // References: https://github.com/Project-Helianthus/helianthus-docs-ebus
 //   protocols/vaillant/ebus-vaillant-B509-heatpump-register-map.md
 //   protocols/vaillant/ebus-vaillant-B51A.md
+// and the ebusd message definitions for the HMU
+//   https://github.com/john30/ebusd-configuration (src/vaillant/08.hmu.tsp)
 
 #include <cstdint>
 #include <functional>
@@ -25,6 +33,7 @@
 
 #include "vaillant_b509.h"
 #include "vaillant_b51a.h"
+#include "vaillant_value.h"
 
 namespace esphome {
 namespace vaillant {
@@ -36,12 +45,45 @@ enum class HPState : uint8_t {
   TRANSPORT_FAILED,  // no usable reply (timeout, arbitration, CRC, echo)
 };
 
-// One decoded reading. `bytes` keeps the raw value for opaque selectors.
+// One decoded reading. `bytes` keeps the raw value for opaque selectors (the
+// value bytes for B509/B51A, the whole reply for records).
 struct HPReading {
   HPState state{HPState::TRANSPORT_FAILED};
   float value{NAN};
   std::vector<uint8_t> bytes;
 };
+
+enum class HPService : uint8_t {
+  B509,    // register selector, value width from the reply
+  B51A,    // statistics selector, value codec from the register table
+  RECORD,  // fixed-layout record (B511, B503), one field at an offset
+};
+
+// What one entity reads: the telegram and how to decode its own value.
+struct HPSelector {
+  HPService service{HPService::B509};
+  // B509 + B51A
+  uint8_t reg{0};
+  // B509
+  uint8_t type{0};
+  B509Decode decode{B509Decode::AUTO};
+  // B51A
+  uint8_t idx{0};
+  uint8_t subgroup{0};
+  // RECORD
+  uint8_t sb{0};
+  std::vector<uint8_t> request;
+  uint8_t offset{0};
+  // B51A + RECORD
+  ValueCodec codec{ValueCodec::F32};
+  float scale{1.0f};
+
+  // eBUS secondary command byte and payload of the telegram.
+  uint8_t service_sb() const;
+  std::vector<uint8_t> payload() const;
+};
+
+using HPCallback = std::function<void(const HPReading &)>;
 
 class VaillantHeatPump final : public PollingComponent {
  public:
@@ -53,30 +95,24 @@ class VaillantHeatPump final : public PollingComponent {
   void set_ebus_hub(ebus::EBUSHub *hub) { this->hub_ = hub; }
   void set_address(uint8_t address) { this->address_ = address; }
 
-  // B509 subscription. `target` 0 means the component's own address.
-  void add_subscription(uint8_t reg, uint8_t type, B509Decode decode, uint8_t target,
-                        std::function<void(const HPReading &)> &&callback);
-
-  // B51A subscription. `idx` is the selector's index byte (the register table
-  // notes disagree between 0xFF and 0x4D for parts of the group).
-  void add_b51a_subscription(uint8_t idx, uint8_t subgroup, uint8_t reg, B51ACodec codec, float scale,
-                             uint8_t target, std::function<void(const HPReading &)> &&callback);
+  // `target` 0 means the component's own address.
+  void add_subscription(const HPSelector &selector, uint8_t target, HPCallback &&callback);
 
  protected:
+  struct Subscriber {
+    HPSelector selector;
+    HPCallback callback;
+  };
   struct Query {
-    bool b51a{false};
-    uint8_t reg{0};
-    uint8_t type{0};      // B509 TYPE byte
-    uint8_t idx{0};       // B51A IDX byte
-    uint8_t subgroup{0};  // B51A subgroup
     uint8_t target{0};
-    B509Decode decode{B509Decode::AUTO};
-    B51ACodec codec{B51ACodec::F32};
-    float scale{1.0f};
-    std::function<void(const HPReading &)> callback;
+    uint8_t sb{0};
+    std::vector<uint8_t> payload;
+    std::vector<Subscriber> subscribers;
   };
 
   void poll_one_(size_t index);
+  // Decode one subscriber's value out of a successful reply.
+  static HPReading decode_(const HPSelector &selector, const std::vector<uint8_t> &data);
 
   ebus::EBUSHub *hub_{nullptr};
   uint8_t address_{0x08};
@@ -91,100 +127,90 @@ class VaillantHeatPump final : public PollingComponent {
   bool cycle_started_{false};
 };
 
-// A sensor backed by one B509 or B51A selector. A reply without a value
-// publishes NAN so the entity reads "unknown" instead of a stale value.
-class HeatPumpSensor final : public sensor::Sensor, public Component {
+// Selector setters shared by every entity type (called from codegen).
+class HeatPumpEntity {
  public:
-  void setup() override;
-  float get_setup_priority() const override { return setup_priority::DATA; }
-
   void set_parent(VaillantHeatPump *parent) { this->parent_ = parent; }
   void set_target_address(uint8_t address) { this->target_ = address; }
   void set_b509_register(uint8_t reg, uint8_t type, B509Decode decode) {
-    this->b51a_ = false;
-    this->reg_ = reg;
-    this->type_ = type;
-    this->decode_ = decode;
+    this->selector_.service = HPService::B509;
+    this->selector_.reg = reg;
+    this->selector_.type = type;
+    this->selector_.decode = decode;
   }
-  void set_b51a_register(uint8_t idx, uint8_t subgroup, uint8_t reg, B51ACodec codec, float scale) {
-    this->b51a_ = true;
-    this->idx_ = idx;
-    this->subgroup_ = subgroup;
-    this->reg_ = reg;
-    this->codec_ = codec;
-    this->scale_ = scale;
+  void set_b51a_register(uint8_t idx, uint8_t subgroup, uint8_t reg, ValueCodec codec, float scale) {
+    this->selector_.service = HPService::B51A;
+    this->selector_.idx = idx;
+    this->selector_.subgroup = subgroup;
+    this->selector_.reg = reg;
+    this->selector_.codec = codec;
+    this->selector_.scale = scale;
+  }
+  void set_record_field(uint8_t sb, const std::vector<uint8_t> &request, uint8_t offset, ValueCodec codec,
+                        float scale) {
+    this->selector_.service = HPService::RECORD;
+    this->selector_.sb = sb;
+    this->selector_.request = request;
+    this->selector_.offset = offset;
+    this->selector_.codec = codec;
+    this->selector_.scale = scale;
   }
 
  protected:
-  void on_value_(const HPReading &reading);
+  void subscribe_(HPCallback &&callback) {
+    this->parent_->add_subscription(this->selector_, this->target_, std::move(callback));
+  }
 
   VaillantHeatPump *parent_{nullptr};
-  bool b51a_{false};
-  uint8_t reg_{0};
-  uint8_t type_{0};
-  uint8_t idx_{0};
-  uint8_t subgroup_{0};
+  HPSelector selector_;
   uint8_t target_{0};
-  B509Decode decode_{B509Decode::AUTO};
-  B51ACodec codec_{B51ACodec::F32};
-  float scale_{1.0f};
 };
 
-// A binary sensor backed by a 0/1 B509 selector (non-zero means active).
-class HeatPumpBinarySensor final : public binary_sensor::BinarySensor, public Component {
+// A sensor backed by one selector. A reply without a value publishes NAN so
+// the entity reads "unknown" instead of a stale value.
+class HeatPumpSensor final : public sensor::Sensor, public Component, public HeatPumpEntity {
  public:
   void setup() override;
   float get_setup_priority() const override { return setup_priority::DATA; }
 
-  void set_parent(VaillantHeatPump *parent) { this->parent_ = parent; }
-  void set_target_address(uint8_t address) { this->target_ = address; }
-  void set_register(uint8_t reg, uint8_t type) {
-    this->reg_ = reg;
-    this->type_ = type;
-  }
+ protected:
+  void on_value_(const HPReading &reading);
+};
+
+// A binary sensor backed by a 0/1 selector (non-zero means active).
+class HeatPumpBinarySensor final : public binary_sensor::BinarySensor, public Component, public HeatPumpEntity {
+ public:
+  void setup() override;
+  float get_setup_priority() const override { return setup_priority::DATA; }
 
  protected:
   void on_value_(const HPReading &reading);
-
-  VaillantHeatPump *parent_{nullptr};
-  uint8_t reg_{0};
-  uint8_t type_{0};
-  uint8_t target_{0};
 };
 
 #ifdef USE_TEXT_SENSOR
-// A text sensor backed by one B509 selector. Two shapes share this class:
+// A text sensor backed by one selector. Three shapes share this class:
 //   * opaque array registers, published as upper-case hex ("" for the
 //     FF-filled "no entries" form);
 //   * enum registers with a code -> label table, published as the label, or as
-//     the bare code for members we have never observed.
-class HeatPumpTextSensor final : public text_sensor::TextSensor, public Component {
+//     the bare code for members we have never observed;
+//   * error lists (B503), published as comma-separated codes ("" = no error).
+class HeatPumpTextSensor final : public text_sensor::TextSensor, public Component, public HeatPumpEntity {
  public:
   void setup() override;
   float get_setup_priority() const override { return setup_priority::DATA; }
 
-  void set_parent(VaillantHeatPump *parent) { this->parent_ = parent; }
-  void set_target_address(uint8_t address) { this->target_ = address; }
-  void set_register(uint8_t reg, uint8_t type, B509Decode decode) {
-    this->reg_ = reg;
-    this->type_ = type;
-    this->decode_ = decode;
-  }
   void add_enum_label(uint16_t code, const char *label) { this->enum_labels_.emplace_back(code, label); }
   // Enum mode is a property of the selector, not of the label map: an enum can
   // legitimately have no identified members and must still publish its code
   // instead of falling back to the raw-byte rendering.
   void set_enum(bool is_enum) { this->enum_ = is_enum; }
+  void set_error_list(bool error_list) { this->error_list_ = error_list; }
 
  protected:
   void on_value_(const HPReading &reading);
 
-  VaillantHeatPump *parent_{nullptr};
-  uint8_t reg_{0};
-  uint8_t type_{0};
-  uint8_t target_{0};
-  B509Decode decode_{B509Decode::AUTO};
   bool enum_{false};
+  bool error_list_{false};
   // One entry per known enum member; empty when no member is identified.
   std::vector<std::pair<uint16_t, const char *>> enum_labels_;
 };

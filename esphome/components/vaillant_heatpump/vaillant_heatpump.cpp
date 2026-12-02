@@ -42,111 +42,141 @@ void VaillantHeatPump::loop() {
   this->last_sent_ms_ = now;
 }
 
-void VaillantHeatPump::add_subscription(uint8_t reg, uint8_t type, B509Decode decode, uint8_t target,
-                                        std::function<void(const HPReading &)> &&callback) {
+uint8_t HPSelector::service_sb() const {
+  switch (this->service) {
+    case HPService::B509:
+      return B509_SB;
+    case HPService::B51A:
+      return B51A_SB;
+    case HPService::RECORD:
+      return this->sb;
+  }
+  return B509_SB;
+}
+
+std::vector<uint8_t> HPSelector::payload() const {
+  switch (this->service) {
+    case HPService::B509:
+      return b509_build_request(this->reg, this->type);
+    case HPService::B51A:
+      return b51a_build_request(this->idx, this->subgroup, this->reg);
+    case HPService::RECORD:
+      return this->request;
+  }
+  return {};
+}
+
+void VaillantHeatPump::add_subscription(const HPSelector &selector, uint8_t target, HPCallback &&callback) {
+  const uint8_t sb = selector.service_sb();
+  std::vector<uint8_t> payload = selector.payload();
+  // Entities reading the same telegram share one query; each decodes its own
+  // field from the common reply.
+  for (auto &query : this->queries_) {
+    if (query.target == target && query.sb == sb && query.payload == payload) {
+      query.subscribers.push_back(Subscriber{selector, std::move(callback)});
+      return;
+    }
+  }
   Query query;
-  query.reg = reg;
-  query.type = type;
-  query.decode = decode;
   query.target = target;
-  query.callback = std::move(callback);
+  query.sb = sb;
+  query.payload = std::move(payload);
+  query.subscribers.push_back(Subscriber{selector, std::move(callback)});
   this->queries_.push_back(std::move(query));
 }
 
-void VaillantHeatPump::add_b51a_subscription(uint8_t idx, uint8_t subgroup, uint8_t reg, B51ACodec codec,
-                                             float scale, uint8_t target,
-                                             std::function<void(const HPReading &)> &&callback) {
-  Query query;
-  query.b51a = true;
-  query.reg = reg;
-  query.idx = idx;
-  query.subgroup = subgroup;
-  query.codec = codec;
-  query.scale = scale;
-  query.target = target;
-  query.callback = std::move(callback);
-  this->queries_.push_back(std::move(query));
+HPReading VaillantHeatPump::decode_(const HPSelector &selector, const std::vector<uint8_t> &data) {
+  HPReading reading;
+  switch (selector.service) {
+    case HPService::B51A: {
+      B51AReply reply = b51a_parse_reply(data, selector.idx);
+      if (!reply.answered) {
+        ESP_LOGW(TAG, "B51A reply for IDX %02X subgroup %02X register %02X is unusable (%u bytes)", selector.idx,
+                 selector.subgroup, selector.reg, static_cast<unsigned>(data.size()));
+        reading.state = HPState::TRANSPORT_FAILED;
+        return reading;
+      }
+      reading.bytes = reply.bytes;
+      if (!reply.has_value) {
+        reading.state = HPState::UNAVAILABLE;
+        return reading;
+      }
+      reading.value = b51a_decode_value(reply.bytes, selector.codec, selector.scale);
+      reading.state = std::isnan(reading.value) ? HPState::UNAVAILABLE : HPState::OK;
+      return reading;
+    }
+    case HPService::RECORD: {
+      reading.bytes = data;
+      if (data.empty()) {
+        // The device acknowledged the request but has no record to offer.
+        reading.state = HPState::UNAVAILABLE;
+        return reading;
+      }
+      reading.value = decode_value(data, selector.offset, selector.codec, selector.scale);
+      // A record too short for this field, or a replacement value, is "no
+      // value". Error lists decode `bytes` themselves; their U16 codec has no
+      // replacement value, so a complete record always reaches them as OK.
+      reading.state = std::isnan(reading.value) ? HPState::UNAVAILABLE : HPState::OK;
+      return reading;
+    }
+    case HPService::B509:
+      break;
+  }
+  B509Reply reply = b509_parse_reply(data, selector.reg, selector.type, selector.decode);
+  if (!reply.answered) {
+    ESP_LOGW(TAG, "B509 reply for register %02X %02X has %u bytes or a foreign echo", selector.reg, selector.type,
+             static_cast<unsigned>(data.size()));
+    reading.state = HPState::TRANSPORT_FAILED;
+    return reading;
+  }
+  reading.bytes = reply.bytes;
+  if (reply.kind == B509ValueKind::NONE || (reply.kind == B509ValueKind::F32 && std::isnan(reply.value))) {
+    reading.state = HPState::UNAVAILABLE;
+    return reading;
+  }
+  reading.value = reply.value;
+  reading.state = HPState::OK;
+  return reading;
 }
 
 void VaillantHeatPump::poll_one_(size_t index) {
   const Query &query = this->queries_[index];
   const uint8_t target = query.target != 0 ? query.target : this->address_;
-  const std::vector<uint8_t> payload =
-      query.b51a ? b51a_build_request(query.idx, query.subgroup, query.reg)
-                 : b509_build_request(query.reg, query.type);
-  const uint8_t sb = query.b51a ? B51A_SB : B509_SB;
 
   bool queued = this->hub_->send_request(
-      target, B509_PB, sb, payload,
+      target, B509_PB, query.sb, query.payload,
       [this, index](bool success, const ebus::EBUSResponse &response) {
-        const Query &q = this->queries_[index];
-        HPReading reading;
-        if (!success) {
-          reading.state = HPState::TRANSPORT_FAILED;
-          q.callback(reading);
-          return;
-        }
-        if (q.b51a) {
-          B51AReply reply = b51a_parse_reply(response.data, q.idx);
-          if (!reply.answered) {
-            ESP_LOGW(TAG, "B51A reply for IDX %02X subgroup %02X register %02X is unusable (%u bytes)",
-                     q.idx, q.subgroup, q.reg, static_cast<unsigned>(response.data.size()));
-            reading.state = HPState::TRANSPORT_FAILED;
-            q.callback(reading);
-            return;
+        for (const auto &subscriber : this->queries_[index].subscribers) {
+          if (!success) {
+            HPReading failed;
+            failed.state = HPState::TRANSPORT_FAILED;
+            subscriber.callback(failed);
+            continue;
           }
-          reading.bytes = reply.bytes;
-          if (!reply.has_value) {
-            reading.state = HPState::UNAVAILABLE;
-            q.callback(reading);
-            return;
-          }
-          reading.value = b51a_decode_value(reply.bytes, q.codec, q.scale);
-          reading.state = std::isnan(reading.value) ? HPState::UNAVAILABLE : HPState::OK;
-          q.callback(reading);
-          return;
+          subscriber.callback(decode_(subscriber.selector, response.data));
         }
-        B509Reply reply = b509_parse_reply(response.data, q.reg, q.type, q.decode);
-        if (!reply.answered) {
-          ESP_LOGW(TAG, "B509 reply for register %02X %02X has %u bytes or a foreign echo", q.reg, q.type,
-                   static_cast<unsigned>(response.data.size()));
-          reading.state = HPState::TRANSPORT_FAILED;
-          q.callback(reading);
-          return;
-        }
-        reading.bytes = reply.bytes;
-        if (reply.kind == B509ValueKind::NONE || (reply.kind == B509ValueKind::F32 && std::isnan(reply.value))) {
-          reading.state = HPState::UNAVAILABLE;
-          q.callback(reading);
-          return;
-        }
-        reading.value = reply.value;
-        reading.state = HPState::OK;
-        q.callback(reading);
       });
   if (!queued) {
-    ESP_LOGW(TAG, "eBUS hub queue full, dropping query (reg=%02X type=%02X idx=%02X)", query.reg, query.type,
-             query.idx);
+    ESP_LOGW(TAG, "eBUS hub queue full, dropping query (sb=%02X, %u payload bytes)", query.sb,
+             static_cast<unsigned>(query.payload.size()));
   }
 }
 
 void VaillantHeatPump::dump_config() {
   ESP_LOGCONFIG(TAG, "Vaillant Heat Pump registers:");
   ESP_LOGCONFIG(TAG, "  Address: 0x%02X", this->address_);
-  ESP_LOGCONFIG(TAG, "  Subscriptions: %u", static_cast<unsigned>(this->queries_.size()));
+  size_t subscribers = 0;
+  for (const auto &query : this->queries_) {
+    subscribers += query.subscribers.size();
+  }
+  ESP_LOGCONFIG(TAG, "  Queries: %u (%u entities)", static_cast<unsigned>(this->queries_.size()),
+                static_cast<unsigned>(subscribers));
 }
 
 // ---- sensor entity -----------------------------------------------------------
 
 void HeatPumpSensor::setup() {
-  if (this->b51a_) {
-    this->parent_->add_b51a_subscription(
-        this->idx_, this->subgroup_, this->reg_, this->codec_, this->scale_, this->target_,
-        [this](const HPReading &reading) { this->on_value_(reading); });
-  } else {
-    this->parent_->add_subscription(this->reg_, this->type_, this->decode_, this->target_,
-                                    [this](const HPReading &reading) { this->on_value_(reading); });
-  }
+  this->subscribe_([this](const HPReading &reading) { this->on_value_(reading); });
 }
 
 void HeatPumpSensor::on_value_(const HPReading &reading) {
@@ -167,8 +197,7 @@ void HeatPumpSensor::on_value_(const HPReading &reading) {
 // ---- binary sensor entity ----------------------------------------------------
 
 void HeatPumpBinarySensor::setup() {
-  this->parent_->add_subscription(this->reg_, this->type_, B509Decode::AUTO, this->target_,
-                                  [this](const HPReading &reading) { this->on_value_(reading); });
+  this->subscribe_([this](const HPReading &reading) { this->on_value_(reading); });
 }
 
 void HeatPumpBinarySensor::on_value_(const HPReading &reading) {
@@ -189,11 +218,24 @@ void HeatPumpBinarySensor::on_value_(const HPReading &reading) {
 // ---- text sensor entity ------------------------------------------------------
 
 void HeatPumpTextSensor::setup() {
-  this->parent_->add_subscription(this->reg_, this->type_, this->decode_, this->target_,
-                                  [this](const HPReading &reading) { this->on_value_(reading); });
+  this->subscribe_([this](const HPReading &reading) { this->on_value_(reading); });
 }
 
 void HeatPumpTextSensor::on_value_(const HPReading &reading) {
+  // Error lists: every non-empty slot of the record, "" when there is none.
+  if (this->error_list_) {
+    switch (reading.state) {
+      case HPState::OK:
+        this->publish_state(format_error_codes(reading.bytes, this->selector_.offset));
+        return;
+      case HPState::UNAVAILABLE:
+        this->publish_state("");
+        return;
+      case HPState::TRANSPORT_FAILED:
+        return;
+    }
+  }
+
   // Enum registers: publish the member name, or the bare code for a member we
   // have never observed (every enum set here is still open, so a new code must
   // stay visible rather than collapse into a guess).

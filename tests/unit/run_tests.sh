@@ -21,6 +21,9 @@ $CXX $CXXFLAGS test_vaillant_b516.cpp ../../esphome/components/vaillant_energy/v
 echo "== building test_vaillant_b509 =="
 $CXX $CXXFLAGS test_vaillant_b509.cpp ../../esphome/components/vaillant_heatpump/vaillant_b509.cpp -o build/test_vaillant_b509
 
+echo "== building test_vaillant_value =="
+$CXX $CXXFLAGS test_vaillant_value.cpp ../../esphome/components/vaillant_heatpump/vaillant_value.cpp ../../esphome/components/vaillant_heatpump/vaillant_b51a.cpp -o build/test_vaillant_value
+
 echo "== running test_ebus_frame =="
 ./build/test_ebus_frame
 
@@ -32,5 +35,8 @@ echo "== running test_vaillant_b516 =="
 
 echo "== running test_vaillant_b509 =="
 ./build/test_vaillant_b509
+
+echo "== running test_vaillant_value =="
+./build/test_vaillant_value
 
 echo "All unit tests passed."
