@@ -13,6 +13,11 @@ static const uint8_t B509_SB = 0x09;
 static const uint8_t B51A_SB = 0x1A;
 
 void VaillantHeatPump::update() {
+  if (this->hub_ == nullptr || this->hub_->is_listen_only()) {
+    // A passive hub never transmits: queued polls would only fill its request
+    // queue (same guard as vaillant_vrc720 / vaillant_energy).
+    return;
+  }
   // Resume an unfinished cycle instead of restarting it. A cycle that overruns
   // the interval (a longer subscription list, or a hub that is being starved by
   // the other components) would otherwise be reset to index 0 every interval,
