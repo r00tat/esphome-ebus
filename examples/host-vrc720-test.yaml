@@ -14,11 +14,15 @@ esphome:
   # Sub-device grouping (same pattern as the esp32 example): two physical
   # devices contacted, two sub-devices. Entity names stay unchanged; the
   # test harness asserts on them.
+  # `relation: via` is required from ESPHome 2026.11 on (separate bus nodes
+  # reached through the adapter).
   devices:
     - id: system_regulator
       name: "System Regulator"
+      relation: via
     - id: heat_pump
       name: "Heat Pump"
+      relation: via
 
 host:
 

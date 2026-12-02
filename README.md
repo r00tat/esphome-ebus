@@ -16,9 +16,9 @@ Included components:
 | `ebus` | eBUS transport hub: UART framing, bus arbitration, request queue, passive monitoring, status LED |
 | `vaillant_vrc720` | VRC 720 device model: register catalog, discovery, polling, writable entities, climate entities |
 | `vaillant_energy` | B516 energy statistics: cumulative kWh counters and current electrical power |
-| `vaillant_heatpump` | Heat pump (HMU 0x08) and hydraulic tower (VWZ 0x76): read-only B509, B51A, B511 and B503 selectors |
+| `vaillant_heatpump` | Heat pump (HMU) and hydraulic tower (VWZ): read-only B509, B51A, B511, B503 selectors |
 
-_Requires ESPHome >= 2026.10.0._
+_Requires ESPHome >= 2026.11.0._
 
 ## Hardware
 
@@ -127,7 +127,9 @@ wifi_password: "..."
 ESPHome can expose entities grouped as separate devices in Home Assistant,
 with the adapter acting as the hub. Declare the devices under `esphome:` and
 point entities at them with `device_id:`. Group them by the physical eBUS node
-the value came from — one device per node we talk to:
+the value came from — one device per node we talk to. Each node is a separate
+physical device reached through the adapter, so every entry needs
+`relation: via` (required from ESPHome 2026.11 on):
 
 ```yaml
 esphome:
@@ -135,10 +137,13 @@ esphome:
   devices:
     - id: system_regulator   # eBUS 0x15, VRC 720
       name: "System Regulator"
+      relation: via
     - id: heat_pump          # eBUS 0x08, aroTHERM plus
       name: "Heat Pump"
+      relation: via
     - id: hydraulic_tower    # eBUS 0x76, uniTOWER plus
       name: "Hydraulic Tower"
+      relation: via
 
 sensor:
   - platform: vaillant_vrc720
