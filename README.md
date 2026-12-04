@@ -16,8 +16,9 @@ Included components:
 | `ebus` | eBUS transport hub: UART framing, bus arbitration, request queue, passive monitoring, status LED |
 | `vaillant_vrc720` | VRC 720 device model: register catalog, discovery, polling, writable entities, climate entities |
 | `vaillant_energy` | B516 energy statistics: cumulative kWh counters and current electrical power |
+| `vaillant_heatpump` | Heat pump (HMU) and hydraulic tower (VWZ): read-only B509, B51A, B511, B503 selectors |
 
-_Requires ESPHome >= 2026.10.0._
+_Requires ESPHome >= 2026.11.0._
 
 ## Hardware
 
@@ -126,7 +127,9 @@ wifi_password: "..."
 ESPHome can expose entities grouped as separate devices in Home Assistant,
 with the adapter acting as the hub. Declare the devices under `esphome:` and
 point entities at them with `device_id:`. Group them by the physical eBUS node
-the value came from — one device per node we talk to:
+the value came from — one device per node we talk to. Each node is a separate
+physical device reached through the adapter, so every entry needs
+`relation: via` (required from ESPHome 2026.11 on):
 
 ```yaml
 esphome:
@@ -134,10 +137,13 @@ esphome:
   devices:
     - id: system_regulator   # eBUS 0x15, VRC 720
       name: "System Regulator"
+      relation: via
     - id: heat_pump          # eBUS 0x08, aroTHERM plus
       name: "Heat Pump"
+      relation: via
     - id: hydraulic_tower    # eBUS 0x76, uniTOWER plus
       name: "Hydraulic Tower"
+      relation: via
 
 sensor:
   - platform: vaillant_vrc720
@@ -320,6 +326,80 @@ load, quick veto) have been verified against a physical VRC 720 on a live bus;
 the remaining write templates follow the documented spec and are marked
 candidate there.
 
+## The `vaillant_heatpump` component
+
+```yaml
+vaillant_heatpump:
+  id: heat_pump_registers
+  ebus_id: ebus_hub     # required
+  address: 0x08         # optional, default 0x08 (HMU)
+  update_interval: 60s  # optional, default 60s
+```
+
+Read-only access to the heat pump management unit. Queries are spread evenly
+across the update interval, and entities that read the same telegram share
+one query (the six fields of the B511 status record cost one bus transaction
+per cycle). Each entity picks its value with exactly one selector key:
+
+| Key | Service | Request → reply |
+|---|---|---|
+| `register` | B509 | `54 02 00 <REG> <TYPE>` → `02 01 <REG> <TYPE> <value>` |
+| `b51a_register` | B51A | `05 <IDX> <GROUP> <REG>` → `<IDX> 08 <CLASS> <value>` (`<IDX> 01` = no value) |
+| `record_register` | B511 / B503 | fixed-layout records, one field per entity |
+
+```yaml
+sensor:
+  - platform: vaillant_heatpump
+    register: flow_temperature            # B509 FC 08
+  - platform: vaillant_heatpump
+    b51a_register: source_inlet_temperature   # brine inlet (ground-source units)
+  - platform: vaillant_heatpump
+    record_register: compressor_runtime_heating   # B511 18 01
+binary_sensor:
+  - platform: vaillant_heatpump
+    register: defrost_active
+text_sensor:
+  - platform: vaillant_heatpump
+    record_register: state                # B511 07: ready/heating/cooling/dhw/error
+  - platform: vaillant_heatpump
+    record_register: current_errors       # B503 00 01, e.g. "70, 22"
+```
+
+`address:` overrides the target per entity (a few registers are answered by
+the tower at 0x76 and default there), `idx:` overrides the B51A IDX byte.
+
+The catalog lives in `esphome/components/vaillant_heatpump/registers.py`. Next
+to the selectors the myVaillant gateway polls, it carries every read-only HMU
+message of the [ebusd configuration](https://github.com/john30/ebusd-configuration)
+(`src/vaillant/08.hmu.tsp`, `08.hmu.HW5103.tsp`, decoded with the ebusd data
+types):
+
+- **B509 run statistics** (`B8`…`DA 0B`): operating hours of the HMU, heating
+  and DHW mode, compressor, building pump and fans, plus start and switch
+  counts.
+- **B51A statistics:** environmental yield today / month / total for heating,
+  DHW and cooling, COP cooling, compressor utilization and block time, target
+  and current flow temperature, air intake temperature, EEV steps, the
+  four-way valve switching count, and for ground-source units (flexoTHERM,
+  flexoCOMPACT) the source (brine) inlet and outlet temperatures and the
+  building and source circuit pressures.
+- **B51A configuration values** (read only): heat curve, summer switch-off
+  temperature, bivalence points, min/max flow temperature, hystereses, DHW
+  target temperature and mode, heating/DHW mode enabled, immersion heater
+  enabled. ebusd sends these as six-byte `05 FF 34 <IDX> <GROUP> <REG>`; this
+  component reads them in the four-byte `05 <IDX> <GROUP> <REG>` form every
+  other B51A selector uses. They are unverified on the wire: if a unit does
+  not answer, try `idx: 0xFF`.
+- **B511 records:** heat pump state (`07`), the status record (`01`: flow,
+  return, outdoor, DHW and storage temperature, pump state) and the
+  compressor runtime/starts in heating and DHW mode (`18 01`, `18 02`).
+- **B503 current errors** (`00 01`).
+
+Messages that only answer after a write (the B514 sensor/actuator test menu,
+the B503 `00 03` live monitor) are deliberately left out: enabling them puts
+the unit into test mode. Which messages a unit answers depends on its hardware
+and software generation; a selector the unit does not serve stays "unknown".
+
 ## The `vaillant_energy` component
 
 ```yaml
@@ -366,7 +446,7 @@ unknown and the query is retried each cycle.
 ## Development
 
 ```
-# unit tests (frame codec + B524 codec, host-compiled, no ESPHome needed)
+# unit tests (frame, B524, B516, B509 and value codecs; host-compiled, no ESPHome needed)
 bash tests/unit/run_tests.sh
 
 # config validation (the host test config is self-contained; the device
@@ -379,6 +459,10 @@ esphome config examples/host-vrc720-test.yaml
 esphome compile examples/host-vrc720-test.yaml
 uv run python tests/host_test.py
 
+# heat-pump host test: B509/B51A/B511/B503 decoding and query sharing
+esphome compile examples/host-heatpump-test.yaml
+uv run python tests/host_heatpump_test.py
+
 # target firmware (config/ holds your device config + secrets.yaml)
 esphome compile config/esp32-c6-vrc720.yaml
 esphome upload config/esp32-c6-vrc720.yaml
@@ -390,6 +474,8 @@ esphome upload config/esp32-c6-vrc720.yaml
   standard services and all Vaillant register definitions):
   <https://github.com/Project-Helianthus/helianthus-docs-ebus>
   (`protocols/ebus-services/`, `protocols/vaillant/`)
+- ebusd message definitions (heat pump HMU/VWZ):
+  <https://github.com/john30/ebusd-configuration>
 - eBUS Adapter Shield C6: <https://adapter.ebusd.eu/v5-c6/index.en>
 
 ## Disclaimer

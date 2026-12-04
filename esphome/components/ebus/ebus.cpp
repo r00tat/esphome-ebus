@@ -244,6 +244,18 @@ void EBUSHub::loop() {
     this->check_timeouts_(now);
   }
 
+  // Run the main loop continuously while a transaction is in progress or a
+  // queued telegram may start (see high_freq_ in ebus.h). An idle bus, or a
+  // queue that waits for the rate limiter, keeps the normal loop interval.
+  const bool busy = this->state_ != State::IDLE ||
+                    (!this->listen_only_ && (!this->queue_.empty() || this->current_valid_) &&
+                     this->rate_allows_(now));
+  if (busy) {
+    this->high_freq_.start();
+  } else {
+    this->high_freq_.stop();
+  }
+
 #ifdef USE_LIGHT
   this->update_status_led_(now);
 #endif

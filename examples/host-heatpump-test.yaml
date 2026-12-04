@@ -1,0 +1,79 @@
+# Host-platform test configuration for the vaillant_heatpump component.
+#
+# Used by tests/host_heatpump_test.py, which reuses the PTY eBUS simulator of
+# tests/host_test.py. The simulator plays a single slave at 0x15, so the
+# component targets 0x15 here; on a real bus it talks to the HMU at 0x08.
+#
+# Build:  esphome compile examples/host-heatpump-test.yaml
+# Run:    uv run python tests/host_heatpump_test.py
+
+esphome:
+  name: heatpump-host-test
+  friendly_name: Heat Pump Host Test
+
+host:
+
+external_components:
+  - source:
+      type: local
+      path: ../esphome/components
+    components: [ebus, vaillant_vrc720, vaillant_heatpump]
+
+# VERBOSE: entity state publishes are logged at verbose level
+# ('<name>' >> <value>), which the test harness asserts on.
+logger:
+  level: VERBOSE
+
+uart:
+  - id: ebus_uart
+    port: /tmp/ebus-test-pty
+    baud_rate: 2400
+    data_bits: 8
+    parity: NONE
+    stop_bits: 1
+
+ebus:
+  id: ebus_hub
+  uart_id: ebus_uart
+  address: 0x31
+  rate_limit:
+    startup_per_second: 0
+    steady_per_second: 0
+
+vaillant_heatpump:
+  id: heat_pump
+  ebus_id: ebus_hub
+  address: 0x15
+  update_interval: 5s
+
+# One entity per service and decode path. The three B511 01 fields share one
+# telegram (asserted on the wire).
+sensor:
+  - platform: vaillant_heatpump
+    register: flow_temperature
+  - platform: vaillant_heatpump
+    register: run_compressor_starts
+  - platform: vaillant_heatpump
+    b51a_register: source_inlet_temperature
+  - platform: vaillant_heatpump
+    b51a_register: compressor_utilization
+  - platform: vaillant_heatpump
+    b51a_register: source_pressure
+  - platform: vaillant_heatpump
+    record_register: status_flow_temperature
+  - platform: vaillant_heatpump
+    record_register: status_outdoor_temperature
+  - platform: vaillant_heatpump
+    record_register: compressor_runtime_heating
+
+binary_sensor:
+  - platform: vaillant_heatpump
+    b51a_register: heating_mode_active
+
+text_sensor:
+  - platform: vaillant_heatpump
+    record_register: status_pump_state
+  - platform: vaillant_heatpump
+    record_register: state
+  - platform: vaillant_heatpump
+    record_register: current_errors

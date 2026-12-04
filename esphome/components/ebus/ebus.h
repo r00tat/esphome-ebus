@@ -178,6 +178,14 @@ class EBUSHub : public Component, public uart::UARTDevice {
   // and is retried in place, so no push-front is needed.
   static const size_t MAX_QUEUE_LEN = 40;
   StaticRingBuffer<PendingRequest, MAX_QUEUE_LEN> queue_;
+
+  // The hub advances a telegram by one byte per loop() call (write, then check
+  // the echo on the next pass). At the default ~16 ms loop interval that
+  // stretches a 4.2 ms wire symbol to ~16-20 ms per byte, which slows every
+  // transaction four- to fivefold and leaves inter-byte gaps above the 15 ms a
+  // receiving slave tolerates (ebusd SLAVE_RECV_TIMEOUT). While a transaction
+  // runs, or one is ready to start, the hub requests the continuous loop.
+  HighFrequencyLoopRequester high_freq_;
   PendingRequest current_{};
   bool current_valid_{false};
 

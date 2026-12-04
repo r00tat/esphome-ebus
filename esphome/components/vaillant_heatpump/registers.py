@@ -149,6 +149,24 @@ REGISTERS = {
     "gw_c4_08": (0xC4, 0x08, F32, "Register C4 08", None, None, 1),
     "gw_c5_09": (0xC5, 0x09, F32, "Building Pump Output Level", None, "%", 0),
     "gw_de_08": (0xDE, 0x08, F32, "Air Inlet Temperature", "temperature", "\u00b0C", 1),
+    # ---- from ebusd (08.hmu, "RunStats*", PR 407) ---------------------------
+    # Lifetime counters in the `0B` type family. ebusd decodes them as UIN after
+    # the four echo bytes, i.e. a 16-bit word - the same shape as `C8 0B`, whose
+    # replies carry the word plus two zero padding bytes. All forced to U16 (see
+    # U16_REGISTERS). Not polled by the myVaillant gateway on the reference
+    # installation; ebusd lists them for HMU HW5103 / SW0607.
+    "run_hmu_hours": (0xB8, 0x0B, U16, "HMU Operating Hours", None, "h", 0),
+    "run_heating_hours": (0xB9, 0x0B, U16, "Heating Mode Hours", None, "h", 0),
+    "run_dhw_hours": (0xBC, 0x0B, U16, "DHW Mode Hours", None, "h", 0),
+    "run_compressor_hours": (0xC2, 0x0B, U16, "Compressor Operating Hours", None, "h", 0),
+    "run_compressor_starts": (0xC3, 0x0B, U16, "Compressor Start Count", None, None, 0),
+    "run_building_pump_hours": (0xC4, 0x0B, U16, "Building Pump Operating Hours", None, "h", 0),
+    "run_building_pump_starts": (0xC5, 0x0B, U16, "Building Pump Start Count", None, None, 0),
+    "run_four_way_valve_switches": (0xC9, 0x0B, U16, "Four-Way Valve Switch Count", None, None, 0),
+    "run_fan_1_hours": (0xD7, 0x0B, U16, "Fan 1 Operating Hours", None, "h", 0),
+    "run_fan_1_starts": (0xD8, 0x0B, U16, "Fan 1 Start Count", None, None, 0),
+    "run_fan_2_hours": (0xD9, 0x0B, U16, "Fan 2 Operating Hours", None, "h", 0),
+    "run_fan_2_starts": (0xDA, 0x0B, U16, "Fan 2 Start Count", None, None, 0),
 }
 
 # Opaque array registers (10 value bytes). Both answer with an all-FF body on
@@ -163,6 +181,18 @@ BYTE_REGISTERS = {
 # Registers whose 4-byte value carries a 16-bit word plus two zero padding bytes.
 U16_REGISTERS = {
     "four_way_valve_operating_time",
+    "run_hmu_hours",
+    "run_heating_hours",
+    "run_dhw_hours",
+    "run_compressor_hours",
+    "run_compressor_starts",
+    "run_building_pump_hours",
+    "run_building_pump_starts",
+    "run_four_way_valve_switches",
+    "run_fan_1_hours",
+    "run_fan_1_starts",
+    "run_fan_2_hours",
+    "run_fan_2_starts",
     "unknown_e1_0b",
     "unknown_e2_0b",
     "unknown_e3_0b",
@@ -283,6 +313,141 @@ B51A_REGISTERS = {
     "gw51a_34_5e": (0x34, 0x5E, 0xFF, "u16", 1.0, "Fan 2 Hours", None, 'h', 0),
     "gw51a_34_5f": (0x34, 0x5F, 0xFF, "u16", 1.0, "Fan 2 Starts", None, None, 0),
     "gw51a_35_38": (0x35, 0x38, 0xFF, "u16", 1.0, "Register 35 38", None, None, 0),
+
+    # ---- from ebusd (08.hmu.tsp / 08.hmu.HW5103.tsp) ------------------------
+    # Codecs follow the ebusd types: `energy` = UIN (kWh, ebusd divider /10 on
+    # the day and month windows), `energy4` = ULG, `temp` = D2C (/16),
+    # `percent` = D2C. The ebusd example `0aff083867010000000000` for 0x25
+    # decodes to 0x0167 / 16 = 22.4 %, which pins `percent` to D2C.
+    # Energy yields (environmental heat delivered), group 0x32, IDX 0xFF.
+    "yield_heating_day": (0x32, 0x00, 0xFF, "u16", 0.1, "Heating Yield Today", "energy", "kWh", 1),
+    "yield_cooling_day": (0x32, 0x01, 0xFF, "u16", 0.1, "Cooling Yield Today", "energy", "kWh", 1),
+    "yield_dhw_day": (0x32, 0x02, 0xFF, "u16", 0.1, "DHW Yield Today", "energy", "kWh", 1),
+    "yield_heating_month": (0x32, 0x0E, 0xFF, "u16", 0.1, "Heating Yield Month", "energy", "kWh", 1),
+    "yield_heating_total": (0x32, 0x10, 0xFF, "u16", 1.0, "Heating Yield Total", "energy", "kWh", 0),
+    "yield_dhw_month": (0x32, 0x12, 0xFF, "u16", 0.1, "DHW Yield Month", "energy", "kWh", 1),
+    "yield_dhw_total": (0x32, 0x16, 0xFF, "u32", 1.0, "DHW Yield Total", "energy", "kWh", 0),
+    # HW5103 only (cooling-capable units).
+    "yield_cooling_month": (0x32, 0x2A, 0xFF, "u16", 0.1, "Cooling Yield Month", "energy", "kWh", 1),
+    "cop_cooling_month": (0x32, 0x2B, 0xFF, "u16", 0.1, "COP Cooling Month", None, None, 1),
+    "yield_cooling_total": (0x32, 0x2C, 0xFF, "u16", 0.1, "Cooling Yield Total", "energy", "kWh", 1),
+    "cop_cooling": (0x32, 0x2D, 0xFF, "u16", 0.1, "COP Cooling", None, None, 1),
+    "compressor_block_time": (0x32, 0x1E, 0xFF, "u16", 1.0, "Compressor Block Time", "duration", "min", 0),
+    # Statistics-path temperatures (IDX 0xFF). Unlike the IDX 0x00 live-monitor
+    # trio above, ebusd reads these without enabling the live monitor first.
+    "heating_target_temperature": (0x32, 0x1C, 0xFF, "d2c", 1.0, "Heating Target Temperature", "temperature", "\u00b0C", 1),
+    "target_flow_temperature": (0x32, 0x1F, 0xFF, "d2c", 1.0, "Target Flow Temperature", "temperature", "\u00b0C", 1),
+    "current_flow_temperature": (0x32, 0x20, 0xFF, "d2c", 1.0, "Current Flow Temperature", "temperature", "\u00b0C", 1),
+    "air_intake_temperature": (0x32, 0x26, 0xFF, "d2c", 1.0, "Air Intake Temperature", "temperature", "\u00b0C", 1),
+    "compressor_utilization": (0x32, 0x25, 0xFF, "d2c", 1.0, "Compressor Utilization", None, "%", 0),
+    # Source side (brine circuit of flexoTHERM / flexoCOMPACT ground-source
+    # units; air-source units answer "no value" or not at all).
+    "source_inlet_temperature": (0x32, 0x22, 0xFF, "d2c", 1.0, "Source Inlet Temperature", "temperature", "\u00b0C", 1),
+    "source_outlet_temperature": (0x32, 0x27, 0xFF, "d2c", 1.0, "Source Outlet Temperature", "temperature", "\u00b0C", 1),
+    # ebusd: D2C with divider 4, i.e. raw / 64 bar.
+    "flow_pressure": (0x32, 0x3D, 0xFF, "d2c", 0.25, "Building Circuit Pressure", "pressure", "bar", 2),
+    "source_pressure": (0x32, 0x3E, 0xFF, "d2c", 0.25, "Source Circuit Pressure", "pressure", "bar", 2),
+    # Group 0x34 (IDX 0xFF) counters missing from the gateway poll.
+    "eev_steps": (0x34, 0x0D, 0xFF, "u16", 1.0, "EEV Steps", None, "steps", 0),
+    "four_way_valve_switching_operations": (0x34, 0x30, 0xFF, "u16", 1.0, "Four-Way Valve Switching Operations", None, None, 0),
+    # Heat-pump configuration menu values (read only). CANDIDATE: ebusd lists
+    # them as `8F352D` etc. under its `05FF34` default, i.e. it sends the
+    # six-byte `05 FF 34 8F 35 2D`. Every other B51A selector is
+    # `05 <IDX> <GROUP> <REG>` with a register-specific IDX (compare ebusd's
+    # `StatCompressorHours` = `05 B4 34 00`), so they are read here as IDX 0x8F,
+    # group 0x35, register 0x2D. Override `idx:` if a unit disagrees.
+    "heat_curve": (0x35, 0x2D, 0x8F, "bcd", 0.1, "Heat Curve", None, None, 1),
+    "summer_switch_off_temperature": (0x35, 0x2E, 0x8F, "d2c", 1.0, "Summer Switch-Off Temperature", "temperature", "\u00b0C", 1),
+    "heating_bivalence_point": (0x35, 0x2F, 0x8F, "d2c", 1.0, "Heating Bivalence Point", "temperature", "\u00b0C", 1),
+    "dhw_bivalence_point": (0x35, 0x30, 0x8F, "d2c", 1.0, "DHW Bivalence Point", "temperature", "\u00b0C", 1),
+    "max_flow_temperature": (0x35, 0x32, 0x8F, "d2c", 1.0, "Maximum Flow Temperature", "temperature", "\u00b0C", 1),
+    "min_flow_temperature": (0x35, 0x33, 0x8F, "d2c", 1.0, "Minimum Flow Temperature", "temperature", "\u00b0C", 1),
+    "dhw_charge_hysteresis": (0x35, 0x39, 0x8F, "d2c", 1.0, "DHW Charge Hysteresis", "temperature_delta", "K", 1),
+    "compressor_hysteresis_heating": (0x34, 0x43, 0xF8, "d2c", 1.0, "Compressor Hysteresis Heating", "temperature_delta", "K", 1),
+    "compressor_hysteresis_cooling": (0x35, 0x3F, 0x86, "d2c", 1.0, "Compressor Hysteresis Cooling", "temperature_delta", "K", 1),
+    "dhw_target_temperature": (0x32, 0x07, 0xC6, "d2c", 1.0, "DHW Target Temperature", "temperature", "\u00b0C", 1),
+}
+
+# B51A 0/1 selectors (ebusd yesno / onoff), exposed as binary sensors.
+# CANDIDATE request form, see the configuration-menu note above.
+# name -> (subgroup, reg, idx, label)
+B51A_BINARY_REGISTERS = {
+    "heating_mode_active": (0x35, 0x34, 0x8F, "Heating Mode Active"),
+    "dhw_mode_active": (0x35, 0x35, 0x8F, "DHW Mode Active"),
+    "immersion_heater_mode": (0x33, 0x1E, 0xC4, "Immersion Heater Enabled"),
+}
+
+B51A_BINARY_ICONS = {
+    "heating_mode_active": "mdi:radiator",
+    "dhw_mode_active": "mdi:water-boiler",
+    "immersion_heater_mode": "mdi:heating-coil",
+}
+
+# B51A enum selectors, exposed as text sensors.
+# name -> (subgroup, reg, idx, codec, label, labels {code: text}, icon)
+B51A_ENUM_REGISTERS = {
+    # ebusd `HwcMode` (`52 34 44`). The gateway polls the same register as
+    # `gw51a_34_44` with IDX 0xFF; this entry publishes the member name.
+    "dhw_mode": (0x34, 0x44, 0x52, "u8", "DHW Mode", {0: "eco", 1: "normal", 2: "balance"}, "mdi:water-boiler"),
+}
+
+# Fixed-layout records (ebusd 08.hmu + hcmode/errors includes). One telegram,
+# several fields: entities that share a request share one bus transaction.
+#
+# B511 (PB=0xB5 SB=0x11) status records:
+#   `07`     -> UCH, UIN, onoff, state            (ebusd `State`)
+#   `01`     -> D1C flow, D1C return, D2B outdoor, D1C DHW, D1C storage, pump
+#               state                             (ebusd `Status01`)
+#   `18 01`  -> IGN:1, ULG runtime min, ULG starts (heating)
+#   `18 02`  -> same for DHW                      (ebusd `RunStatsCompressorHc/Hwc`)
+# B503 (PB=0xB5 SB=0x03) errors:
+#   `00 01`  -> five UIN error codes, 0xFFFF = empty slot (ebusd `Currenterror`)
+#
+# Sensors: name -> (sb, request, offset, codec, scale, label, device_class, unit, accuracy)
+B511_SB = 0x11
+B503_SB = 0x03
+RECORD_REGISTERS = {
+    "status_flow_temperature": (B511_SB, (0x01,), 0, "d1c", 1.0, "Status Flow Temperature", "temperature", "\u00b0C", 1),
+    "status_return_temperature": (B511_SB, (0x01,), 1, "d1c", 1.0, "Status Return Temperature", "temperature", "\u00b0C", 1),
+    "status_outdoor_temperature": (B511_SB, (0x01,), 2, "d2b", 1.0, "Status Outdoor Temperature", "temperature", "\u00b0C", 1),
+    "status_dhw_temperature": (B511_SB, (0x01,), 4, "d1c", 1.0, "Status DHW Temperature", "temperature", "\u00b0C", 1),
+    "status_storage_temperature": (B511_SB, (0x01,), 5, "d1c", 1.0, "Status Storage Temperature", "temperature", "\u00b0C", 1),
+    "compressor_runtime_heating": (B511_SB, (0x18, 0x01), 1, "u32", 1.0, "Compressor Runtime Heating", "duration", "min", 0),
+    "compressor_cycles_heating": (B511_SB, (0x18, 0x01), 5, "u32", 1.0, "Compressor Cycles Heating", None, None, 0),
+    "compressor_runtime_dhw": (B511_SB, (0x18, 0x02), 1, "u32", 1.0, "Compressor Runtime DHW", "duration", "min", 0),
+    "compressor_cycles_dhw": (B511_SB, (0x18, 0x02), 5, "u32", 1.0, "Compressor Cycles DHW", None, None, 0),
+}
+
+RECORD_ICONS = {
+    "compressor_runtime_heating": "mdi:timer-play-outline",
+    "compressor_runtime_dhw": "mdi:timer-play-outline",
+    "compressor_cycles_heating": "mdi:counter",
+    "compressor_cycles_dhw": "mdi:counter",
+}
+
+# Text sensors from records: enums (with a label table) and error lists.
+# name -> (sb, request, offset, codec, label, labels {code: text} | ERROR_LIST, icon)
+ERROR_LIST = "error_list"
+RECORD_TEXT_REGISTERS = {
+    "state": (
+        B511_SB,
+        (0x07,),
+        4,
+        "u8",
+        "Heat Pump State",
+        {0x01: "ready", 0x09: "heating", 0x0B: "error", 0x11: "cooling", 0x81: "dhw"},
+        "mdi:heat-pump",
+    ),
+    "status_pump_state": (
+        B511_SB,
+        (0x01,),
+        6,
+        "u8",
+        "Pump State",
+        {0: "off", 1: "on", 2: "overrun", 4: "dhw"},
+        "mdi:pump",
+    ),
+    "current_errors": (B503_SB, (0x00, 0x01), 0, "u16", "Current Errors", ERROR_LIST, "mdi:alert-circle-outline"),
 }
 
 # NOTE: an earlier revision listed 17 "not served" registers here. That was a
@@ -315,6 +480,12 @@ LIVE_MONITOR_REGISTERS = {
 # unknown registers) is an instantaneous measurement. A register whose semantics
 # contradict that heuristic is listed in COUNTER_REGISTERS explicitly.
 COUNTER_REGISTERS = {
+    # Lifetime counters whose label/unit does not match the heuristic below.
+    "four_way_valve_switching_operations",
+    "compressor_runtime_heating",
+    "compressor_cycles_heating",
+    "compressor_runtime_dhw",
+    "compressor_cycles_dhw",
     # E1..E6 0B are u16 words decoded as lifecycle counters, not measurements.
     # E5 is the one that moves and it only ever grows (14086 -> 14173 over a
     # day); E1/E2 read 0 and E3/E4/E6 hold constant values.
@@ -331,7 +502,11 @@ def state_class_for(name, label, unit):
     """HA state_class for one numeric register (see the note above)."""
     if name in COUNTER_REGISTERS:
         return "total_increasing"
-    if unit == "h" or " Starts" in label or " Switches" in label:
+    if unit == "h" or " Starts" in label or " Switches" in label or " Count" in label:
+        return "total_increasing"
+    # Energy yields: lifetime totals only grow, and the day/month windows only
+    # grow until they reset, which total_increasing treats as a new cycle.
+    if unit == "kWh":
         return "total_increasing"
     return "measurement"
 
@@ -352,7 +527,7 @@ def icon_for(label, default):
     """Icon by label family, falling back to `default`."""
     if label.startswith("COP"):
         return ICON_COP
-    if " Starts" in label or " Switches" in label:
+    if " Starts" in label or " Switches" in label or " Count" in label:
         return ICON_COUNTER
     if " Hours" in label:
         return ICON_HOURS
@@ -363,6 +538,36 @@ def icon_for(label, default):
 
 B51A_ICONS = {
     "energy_integral": "mdi:chart-timeline-variant",
+    "yield_heating_day": "mdi:heat-wave",
+    "yield_heating_month": "mdi:heat-wave",
+    "yield_heating_total": "mdi:heat-wave",
+    "yield_dhw_day": "mdi:water-boiler",
+    "yield_dhw_month": "mdi:water-boiler",
+    "yield_dhw_total": "mdi:water-boiler",
+    "yield_cooling_day": "mdi:snowflake",
+    "yield_cooling_month": "mdi:snowflake",
+    "yield_cooling_total": "mdi:snowflake",
+    "compressor_block_time": "mdi:timer-lock-outline",
+    "heating_target_temperature": "mdi:thermometer-check",
+    "target_flow_temperature": "mdi:thermometer-check",
+    "current_flow_temperature": "mdi:thermometer",
+    "air_intake_temperature": "mdi:thermometer",
+    "compressor_utilization": "mdi:engine",
+    "source_inlet_temperature": "mdi:thermometer-chevron-down",
+    "source_outlet_temperature": "mdi:thermometer-chevron-up",
+    "flow_pressure": "mdi:gauge",
+    "source_pressure": "mdi:gauge",
+    "eev_steps": "mdi:valve",
+    "heat_curve": "mdi:chart-bell-curve-cumulative",
+    "summer_switch_off_temperature": "mdi:sun-thermometer",
+    "heating_bivalence_point": "mdi:thermometer-lines",
+    "dhw_bivalence_point": "mdi:thermometer-lines",
+    "max_flow_temperature": "mdi:thermometer-chevron-up",
+    "min_flow_temperature": "mdi:thermometer-chevron-down",
+    "dhw_charge_hysteresis": "mdi:delta",
+    "compressor_hysteresis_heating": "mdi:delta",
+    "compressor_hysteresis_cooling": "mdi:delta",
+    "dhw_target_temperature": "mdi:thermometer-water",
     "current_yield_power": "mdi:heat-wave",
     "current_consumed_power": "mdi:flash",
 }
