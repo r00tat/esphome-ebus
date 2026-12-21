@@ -1,0 +1,88 @@
+# Host-platform test configuration for passive monitoring in vaillant_heatpump.
+#
+# Used by tests/host_heatpump_passive_test.py. The hub is listen-only, so every
+# value below can only come from foreign telegrams the test injects on the PTY
+# (regulator 0x10, myVaillant gateway 0xF1, HMU master 0x03 to its outdoor
+# unit 0xE0), and the hub must never transmit a single byte.
+#
+# Build:  esphome compile examples/host-heatpump-passive-test.yaml
+# Run:    uv run python tests/host_heatpump_passive_test.py
+
+esphome:
+  name: heatpump-passive-test
+  friendly_name: Heat Pump Passive Test
+
+host:
+
+external_components:
+  - source:
+      type: local
+      path: ../esphome/components
+    components: [ebus, vaillant_vrc720, vaillant_heatpump]
+
+# VERBOSE: entity state publishes are logged at verbose level
+# ('<name>' >> <value>), which the test harness asserts on.
+logger:
+  level: VERBOSE
+
+uart:
+  - id: ebus_uart
+    port: /tmp/ebus-test-pty
+    baud_rate: 2400
+    data_bits: 8
+    parity: NONE
+    stop_bits: 1
+
+ebus:
+  id: ebus_hub
+  uart_id: ebus_uart
+  address: 0x31
+  listen_only: true
+
+vaillant_heatpump:
+  id: heat_pump
+  ebus_id: ebus_hub
+  address: 0x08
+  update_interval: 5s
+
+sensor:
+  # Queries answered by other masters (regulator, gateway).
+  - platform: vaillant_heatpump
+    record_register: status_flow_temperature
+  - platform: vaillant_heatpump
+    record_register: status_return_temperature
+  - platform: vaillant_heatpump
+    record_register: status_return_temperature
+    address: 0x76
+    name: "Tower Status Return Temperature"
+  - platform: vaillant_heatpump
+    register: flow_temperature
+  - platform: vaillant_heatpump
+    b51a_register: current_consumed_power
+  # Bus records (never polled).
+  - platform: vaillant_heatpump
+    bus_register: setmode_flow_temperature_setpoint
+  - platform: vaillant_heatpump
+    bus_register: omu_brine_outlet_temperature
+  - platform: vaillant_heatpump
+    bus_register: omu_air_inlet_temperature
+  - platform: vaillant_heatpump
+    bus_register: omu_fan_speed
+  - platform: vaillant_heatpump
+    bus_register: omu_fan_power
+
+# The component header pulls in binary_sensor, so one must be configured. Never
+# served on this simulated bus: it must stay without a state.
+binary_sensor:
+  - platform: vaillant_heatpump
+    b51a_register: heating_mode_active
+
+text_sensor:
+  - platform: vaillant_heatpump
+    record_register: status_pump_state
+  - platform: vaillant_heatpump
+    bus_register: setmode_heating_mode
+  - platform: vaillant_heatpump
+    bus_register: omu_requested_state
+  - platform: vaillant_heatpump
+    bus_register: omu_state
