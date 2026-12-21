@@ -1,6 +1,6 @@
 # Host-platform test configuration for passive monitoring in vaillant_heatpump.
 #
-# Used by tests/host_heatpump_passive_test.py. The hub is listen-only, so every
+# Used by tests/host_heatpump_passive_test.py (also covers vaillant_energy). The hub is listen-only, so every
 # value below can only come from foreign telegrams the test injects on the PTY
 # (regulator 0x10, myVaillant gateway 0xF1, HMU master 0x03 to its outdoor
 # unit 0xE0), and the hub must never transmit a single byte.
@@ -18,7 +18,7 @@ external_components:
   - source:
       type: local
       path: ../esphome/components
-    components: [ebus, vaillant_vrc720, vaillant_heatpump]
+    components: [ebus, vaillant_vrc720, vaillant_heatpump, vaillant_energy]
 
 # VERBOSE: entity state publishes are logged at verbose level
 # ('<name>' >> <value>), which the test harness asserts on.
@@ -45,7 +45,40 @@ vaillant_heatpump:
   address: 0x08
   update_interval: 5s
 
+# The gateway reads the B516 energy totals from the heat pump, not from the
+# regulator.
+vaillant_energy:
+  id: energy
+  ebus_id: ebus_hub
+  address: 0x08
+
 sensor:
+  # B516 totals read by the gateway; the source byte must match verbatim.
+  - platform: vaillant_energy
+    name: "Electrical Heating Total"
+    statistics:
+      source_byte: 0x83
+      usage: heating
+      period: total
+  - platform: vaillant_energy
+    name: "Environmental Heating Total"
+    statistics:
+      source_byte: 0x42
+      usage: heating
+      period: total
+  - platform: vaillant_energy
+    name: "Fuel Heating Total"
+    statistics:
+      source_byte: 0x84
+      usage: heating
+      period: total
+  # Plain nibble 0x03: a different query, never read by the gateway.
+  - platform: vaillant_energy
+    name: "Nibble Electrical Heating Total"
+    statistics:
+      source: electrical
+      usage: heating
+      period: total
   # Queries answered by other masters (regulator, gateway).
   - platform: vaillant_heatpump
     record_register: status_flow_temperature

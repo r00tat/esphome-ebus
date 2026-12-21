@@ -12,6 +12,8 @@ outdoor unit 0xE0, hydraulic tower 0x76):
 - a B509 selector and a B51A selector read by the gateway;
 - B510 `00` SetMode (values in the request) and B521 `00` OMUControl (values
   in the response), decoded as bus records;
+- B516 energy totals the gateway reads from the HMU (vaillant_energy),
+  including a "no value" reply and a source byte that must not match;
 - a foreign request to an unrelated selector, which must not be attributed.
 
 The firmware log is asserted for the published entity states, and the wire
@@ -74,6 +76,11 @@ EXCHANGES = [
     # last fan_overrun, brine outlet 4.0, air inlet 8.375, fan 340 rpm, 40 %.
     exchange(0x03, 0xE0, 0x21, bytes.fromhex("00012128e4ffff4600"),
              bytes.fromhex("0106400086000722282500")),
+    # Gateway -> HMU B516 energy totals, as captured: electrical heating
+    # 19190 kWh, environmental heating 44287 kWh, fuel heating "no value".
+    exchange(0xF1, 0x08, 0x16, bytes.fromhex("1000ffff83030000"), bytes.fromhex("000000830395357868924b")),
+    exchange(0xF1, 0x08, 0x16, bytes.fromhex("1000ffff42030000"), bytes.fromhex("0000014203953506f1284c")),
+    exchange(0xF1, 0x08, 0x16, bytes.fromhex("1000ffff84030000"), bytes.fromhex("1000ff8403953500000000")),
     # Unrelated gateway read (B509 18 0B): no entity subscribes, nothing may
     # be published from it.
     exchange(0xF1, 0x08, 0x09, bytes([0x54, 0x02, 0x00, 0x18, 0x0B]), bytes.fromhex("0201180b6a07")),
@@ -94,10 +101,15 @@ EXPECTED_LOG_LINES = [
     "'Outdoor Unit Air Inlet Temperature' >> 8.4 °C",
     "'Outdoor Unit Fan Speed' >> 340 rpm",
     "'Outdoor Unit Fan Power' >> 40 %",
+    "'Electrical Heating Total' >> 19190.00 kWh",
+    "'Environmental Heating Total' >> 44287.00 kWh",
+    "'Fuel Heating Total' >> nan kWh",
 ]
 
 # The HMU status must never leak into the tower entity and vice versa.
 FORBIDDEN_LOG_LINES = [
+    # Source byte 0x03 is not 0x83: the gateway's totals must not leak into it.
+    "'Nibble Electrical Heating Total' >>",
     "'Tower Status Return Temperature' >> 35.0 °C",
     "'Status Return Temperature' >> 24.5 °C",
 ]

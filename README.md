@@ -489,6 +489,27 @@ regulator's own day accounting to match, and the candidate power sub-ID is
 unconfirmed on the wire — if the target never answers, the sensor stays
 unknown and the query is retried each cycle.
 
+The component also decodes B516 replies that other masters read, so the
+sensors update in `listen_only` mode too. The myVaillant gateway reads the
+totals from the heat pump (0x08), not from the regulator, about once an hour,
+and sends a bitfield source byte (`0x42` environmental, `0x83` electrical,
+`0x84` fuel). A passive reply only matches a sensor with the same target and the
+same source byte, so configure those sensors with `source_byte`:
+
+```yaml
+vaillant_energy:
+  id: energy
+  ebus_id: ebus_hub
+  address: 0x08         # where the gateway reads the totals
+sensor:
+  - platform: vaillant_energy
+    name: Electrical Heating Total
+    statistics:
+      source_byte: 0x83
+      usage: heating
+      period: total
+```
+
 ## Development
 
 ```
@@ -509,8 +530,9 @@ uv run python tests/host_test.py
 esphome compile examples/host-heatpump-test.yaml
 uv run python tests/host_heatpump_test.py
 
-# heat-pump passive test: listen-only hub, values only from foreign
-# B509/B51A/B511/B510/B521 exchanges, and the hub must stay silent
+# passive test: listen-only hub, values only from foreign B509/B51A/B511/
+# B510/B521 (vaillant_heatpump) and B516 (vaillant_energy) exchanges, and the
+# hub must stay silent
 esphome compile examples/host-heatpump-passive-test.yaml
 uv run python tests/host_heatpump_passive_test.py
 
