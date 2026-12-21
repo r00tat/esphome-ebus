@@ -25,6 +25,19 @@ std::vector<uint8_t> b516_build_statistics_request(uint8_t period, uint8_t sourc
           static_cast<uint8_t>((packed_date >> 8) & 0xFF)};
 }
 
+B516StatisticsRequest b516_parse_statistics_request(const std::vector<uint8_t> &data) {
+  B516StatisticsRequest request;
+  if (data.size() < 8 || data[0] != B516_SUB_STATISTICS) {
+    return request;
+  }
+  request.valid = true;
+  request.period = data[1] & 0x0F;
+  request.source = data[4];
+  request.usage = data[5] & 0x0F;
+  request.packed_date = static_cast<uint16_t>(data[6] | (data[7] << 8));
+  return request;
+}
+
 static float decode_f32_le_(const uint8_t *bytes) {
   uint32_t raw = static_cast<uint32_t>(bytes[0]) | (static_cast<uint32_t>(bytes[1]) << 8) |
                  (static_cast<uint32_t>(bytes[2]) << 16) | (static_cast<uint32_t>(bytes[3]) << 24);

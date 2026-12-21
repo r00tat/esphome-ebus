@@ -12,6 +12,23 @@ static const uint8_t B509_PB = 0xB5;
 static const uint8_t B509_SB = 0x09;
 static const uint8_t B51A_SB = 0x1A;
 
+void VaillantHeatPump::setup() {
+  if (this->hub_ == nullptr) {
+    return;
+  }
+  // Passive monitoring: requests and responses of other masters pass through
+  // the hub's passive decoder (our own transactions do not). Matching replies
+  // update the subscribed entities, in listen-only mode and while polling.
+  this->hub_->add_on_frame_callback(
+      [this](const ebus::EBUSDecodedFrame &frame) { this->handle_passive_frame(frame); });
+  this->hub_->add_on_response_callback(
+      [this](const ebus::EBUSDecodedFrame &response) { this->handle_passive_response(response); });
+  if (this->hub_->is_listen_only()) {
+    ESP_LOGW(TAG, "eBUS hub is in listen-only mode: heat-pump entities update from passively observed "
+                  "traffic only");
+  }
+}
+
 void VaillantHeatPump::update() {
   if (this->hub_ == nullptr || this->hub_->is_listen_only()) {
     // A passive hub never transmits: queued polls would only fill its request
@@ -54,6 +71,7 @@ uint8_t HPSelector::service_sb() const {
     case HPService::B51A:
       return B51A_SB;
     case HPService::RECORD:
+    case HPService::BUS:
       return this->sb;
   }
   return B509_SB;
@@ -66,12 +84,18 @@ std::vector<uint8_t> HPSelector::payload() const {
     case HPService::B51A:
       return b51a_build_request(this->idx, this->subgroup, this->reg);
     case HPService::RECORD:
+    case HPService::BUS:
       return this->request;
   }
   return {};
 }
 
 void VaillantHeatPump::add_subscription(const HPSelector &selector, uint8_t target, HPCallback &&callback) {
+  if (selector.service == HPService::BUS) {
+    // Passive-only: watched on the bus, never polled.
+    this->bus_subscribers_.push_back(BusSubscriber{selector, target, std::move(callback)});
+    return;
+  }
   const uint8_t sb = selector.service_sb();
   std::vector<uint8_t> payload = selector.payload();
   // Entities reading the same telegram share one query; each decodes its own
@@ -110,7 +134,8 @@ HPReading VaillantHeatPump::decode_(const HPSelector &selector, const std::vecto
       reading.state = std::isnan(reading.value) ? HPState::UNAVAILABLE : HPState::OK;
       return reading;
     }
-    case HPService::RECORD: {
+    case HPService::RECORD:
+    case HPService::BUS: {
       reading.bytes = data;
       if (data.empty()) {
         // The device acknowledged the request but has no record to offer.
@@ -144,9 +169,82 @@ HPReading VaillantHeatPump::decode_(const HPSelector &selector, const std::vecto
   return reading;
 }
 
+bool VaillantHeatPump::bus_matches_(const BusSubscriber &bus, uint8_t src, uint8_t dst, uint8_t sb,
+                                    const std::vector<uint8_t> &request) const {
+  const HPSelector &sel = bus.selector;
+  if (sb != sel.sb || dst != this->resolve_target_(bus.target)) {
+    return false;
+  }
+  if (sel.source != 0 && src != sel.source) {
+    return false;
+  }
+  return request.size() >= sel.request.size() && std::equal(sel.request.begin(), sel.request.end(), request.begin());
+}
+
+void VaillantHeatPump::handle_passive_frame(const ebus::EBUSDecodedFrame &frame) {
+  // Every new request supersedes the previous one: a response always answers
+  // the request immediately before it.
+  this->pending_.active = false;
+  if (frame.pb != B509_PB) {
+    return;
+  }
+  std::vector<uint8_t> data(frame.data, frame.data + frame.data_len);
+  // Bus records carried in the request itself (B510 SetMode) are complete now.
+  for (const auto &bus : this->bus_subscribers_) {
+    if (bus.selector.from_request && this->bus_matches_(bus, frame.src, frame.dst, frame.sb, data)) {
+      bus.callback(decode_(bus.selector, data));
+    }
+  }
+  this->pending_.active = true;
+  this->pending_.src = frame.src;
+  this->pending_.dst = frame.dst;
+  this->pending_.sb = frame.sb;
+  this->pending_.data = std::move(data);
+}
+
+void VaillantHeatPump::handle_passive_response(const ebus::EBUSDecodedFrame &response) {
+  if (!this->pending_.active) {
+    return;
+  }
+  PendingRequest request = std::move(this->pending_);
+  this->pending_.active = false;
+  if (response.pb != B509_PB || response.sb != request.sb || response.src != request.dst ||
+      response.dst != request.src) {
+    return;
+  }
+  std::vector<uint8_t> data(response.data, response.data + response.data_len);
+  const uint32_t now = millis();
+  for (auto &query : this->queries_) {
+    if (query.sb != request.sb || this->resolve_target_(query.target) != request.dst ||
+        query.payload != request.data) {
+      continue;
+    }
+    query.last_passive_ms = now != 0 ? now : 1;
+    this->stat_passive_++;
+    ESP_LOGD(TAG, "passive reply from 0x%02X (sb=%02X, %u bytes) for %u entities", request.dst, request.sb,
+             static_cast<unsigned>(data.size()), static_cast<unsigned>(query.subscribers.size()));
+    for (const auto &subscriber : query.subscribers) {
+      subscriber.callback(decode_(subscriber.selector, data));
+    }
+  }
+  for (const auto &bus : this->bus_subscribers_) {
+    if (!bus.selector.from_request && this->bus_matches_(bus, request.src, request.dst, request.sb, request.data)) {
+      this->stat_passive_++;
+      bus.callback(decode_(bus.selector, data));
+    }
+  }
+}
+
 void VaillantHeatPump::poll_one_(size_t index) {
   const Query &query = this->queries_[index];
-  const uint8_t target = query.target != 0 ? query.target : this->address_;
+  const uint8_t target = this->resolve_target_(query.target);
+  // Another master read this selector a moment ago: reuse its reply instead of
+  // putting the same telegram on the bus again.
+  if (this->passive_freshness_ms_ != 0 && query.last_passive_ms != 0 &&
+      millis() - query.last_passive_ms < this->passive_freshness_ms_) {
+    ESP_LOGV(TAG, "skipping query sb=%02X to 0x%02X, answered passively", query.sb, target);
+    return;
+  }
 
   bool queued = this->hub_->send_request(
       target, B509_PB, query.sb, query.payload,
@@ -176,8 +274,12 @@ void VaillantHeatPump::dump_config() {
   }
   ESP_LOGCONFIG(TAG, "  Queries: %u (%u entities)", static_cast<unsigned>(this->queries_.size()),
                 static_cast<unsigned>(subscribers));
+  ESP_LOGCONFIG(TAG, "  Bus records (passive only): %u", static_cast<unsigned>(this->bus_subscribers_.size()));
+  ESP_LOGCONFIG(TAG, "  Passive freshness: %ums", static_cast<unsigned>(this->passive_freshness_ms_));
+  ESP_LOGCONFIG(TAG, "  Passive updates: %u", static_cast<unsigned>(this->stat_passive_));
 }
 
+#ifdef USE_SENSOR
 // ---- sensor entity -----------------------------------------------------------
 
 void HeatPumpSensor::setup() {
@@ -199,6 +301,9 @@ void HeatPumpSensor::on_value_(const HPReading &reading) {
   }
 }
 
+#endif  // USE_SENSOR
+
+#ifdef USE_BINARY_SENSOR
 // ---- binary sensor entity ----------------------------------------------------
 
 void HeatPumpBinarySensor::setup() {
@@ -218,6 +323,8 @@ void HeatPumpBinarySensor::on_value_(const HPReading &reading) {
       break;
   }
 }
+
+#endif  // USE_BINARY_SENSOR
 
 #ifdef USE_TEXT_SENSOR
 // ---- text sensor entity ------------------------------------------------------

@@ -47,6 +47,17 @@ uint16_t b516_pack_date(uint16_t year, uint8_t month, uint8_t day);
 std::vector<uint8_t> b516_build_statistics_request(uint8_t period, uint8_t source, uint8_t usage,
                                                    uint16_t packed_date);
 
+// Fields of an energy statistics request, as another master sent it.
+struct B516StatisticsRequest {
+  bool valid{false};  // sub-ID 0x10 with the full 8-byte layout
+  uint8_t period{0};  // low nibble of byte 1
+  uint8_t source{0};  // byte 4 verbatim (bitfield, see the request builder)
+  uint8_t usage{0};   // low nibble of byte 5
+  uint16_t packed_date{0};
+};
+
+B516StatisticsRequest b516_parse_statistics_request(const std::vector<uint8_t> &data);
+
 struct B516StatisticsReply {
   bool valid{false};   // reply has the expected shape
   bool ok{false};      // return code 0: a trustworthy value follows

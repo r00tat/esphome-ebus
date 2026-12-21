@@ -8,6 +8,7 @@ import esphome.components.vaillant_vrc720 as vrc720
 from . import CONF_HEAT_PUMP_ID, VaillantHeatPump, vaillant_ns
 from .registers import (
     B51A_ENUM_REGISTERS,
+    BUS_TEXT_REGISTERS,
     BYTE_REGISTERS,
     CONF_REGISTER,
     ENUM_REGISTERS,
@@ -21,7 +22,8 @@ DEPENDENCIES = ["vaillant_heatpump"]
 CONF_TARGET_ADDRESS = "address"
 CONF_B51A_REGISTER = "b51a_register"
 CONF_RECORD_REGISTER = "record_register"
-SELECTOR_KEYS = (CONF_REGISTER, CONF_B51A_REGISTER, CONF_RECORD_REGISTER)
+CONF_BUS_REGISTER = "bus_register"
+SELECTOR_KEYS = (CONF_REGISTER, CONF_B51A_REGISTER, CONF_RECORD_REGISTER, CONF_BUS_REGISTER)
 
 # Keys of the `decode` column in ENUM_REGISTERS -> B509Decode enum members.
 B509_DECODES = {"auto": "AUTO", "u8": "U8", "u16": "U16"}
@@ -47,6 +49,11 @@ def _inject_defaults(config):
         config.setdefault(CONF_NAME, entry[4])
         config.setdefault(CONF_ICON, entry[6])
         return config
+    if CONF_BUS_REGISTER in config:
+        entry = BUS_TEXT_REGISTERS[config[CONF_BUS_REGISTER]]
+        config.setdefault(CONF_NAME, entry[7])
+        config.setdefault(CONF_ICON, entry[9])
+        return config
     if CONF_REGISTER not in config:
         return config  # _validate_one_selector reports the missing key
     name = config[CONF_REGISTER]
@@ -69,6 +76,7 @@ _PLATFORM_SCHEMA = (
             ),
             cv.Optional(CONF_B51A_REGISTER): cv.one_of(*B51A_ENUM_REGISTERS, lower=True),
             cv.Optional(CONF_RECORD_REGISTER): cv.one_of(*RECORD_TEXT_REGISTERS, lower=True),
+            cv.Optional(CONF_BUS_REGISTER): cv.one_of(*BUS_TEXT_REGISTERS, lower=True),
             cv.Optional("idx"): cv.int_range(min=0, max=255),
             cv.Optional(CONF_TARGET_ADDRESS): vrc720.validate_target_address,
         }
@@ -80,7 +88,8 @@ _PLATFORM_SCHEMA = (
 def _validate_one_selector(config):
     if sum(key in config for key in SELECTOR_KEYS) != 1:
         raise cv.Invalid(
-            "Specify exactly one of 'register', 'b51a_register' or 'record_register'"
+            "Specify exactly one of 'register', 'b51a_register', 'record_register' or "
+            "'bus_register'"
         )
     return config
 
@@ -106,6 +115,17 @@ async def to_code(config: ConfigType) -> None:
         idx = config.get("idx", idx)
         cg.add(var.set_b51a_register(idx, subgroup, reg, _codec(codec), 1.0))
         _add_enum_labels(var, labels)
+    elif CONF_BUS_REGISTER in config:
+        name = config[CONF_BUS_REGISTER]
+        source, bus_target, sb, prefix, from_request, offset, codec, _, labels, _ = BUS_TEXT_REGISTERS[name]
+        prefix_expr = cg.RawExpression(
+            "std::vector<uint8_t>{" + ", ".join(f"0x{b:02X}" for b in prefix) + "}"
+        )
+        cg.add(var.set_bus_field(source, sb, prefix_expr, from_request, offset, _codec(codec), 1.0))
+        _add_enum_labels(var, labels)
+        cg.add(var.set_target_address(config.get(CONF_TARGET_ADDRESS, bus_target)))
+        await text_sensor.register_text_sensor(var, config)
+        return
     elif CONF_RECORD_REGISTER in config:
         name = config[CONF_RECORD_REGISTER]
         sb, request, offset, codec, _, labels, _ = RECORD_TEXT_REGISTERS[name]

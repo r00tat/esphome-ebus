@@ -450,6 +450,90 @@ RECORD_TEXT_REGISTERS = {
     "current_errors": (B503_SB, (0x00, 0x01), 0, "u16", "Current Errors", ERROR_LIST, "mdi:alert-circle-outline"),
 }
 
+# Bus records: fields of telegrams that other masters exchange. They are only
+# ever decoded passively and never transmitted - B521 is the HMU's control
+# command to its outdoor unit, and B510 SetMode is the regulator's demand to the
+# HMU; sending either would interfere with the system.
+# name -> (source, target, sb, payload prefix, from_request, offset, codec, scale,
+#          label, device_class, unit, accuracy)
+# `source` 0 matches any initiator; `offset` counts from the start of the
+# payload (request or response, as `from_request` says), prefix included.
+B510_SB = 0x10
+B521_SB = 0x21
+REGULATOR_MASTER = 0x10
+HMU_MASTER = 0x03
+OMU_ADDRESS = 0xE0
+BUS_REGISTERS = {
+    # B510 `00` SetMode (ebusd 08.hmu SetMode): `00 <hcmode> <flow D1C> <dhw D1C>
+    # <dhw flow> <ign> <flags> <ign> <flags>`, sent by the regulator every minute.
+    "setmode_flow_temperature_setpoint": (
+        REGULATOR_MASTER, 0x08, B510_SB, (0x00,), True, 2, "d1c", 1.0,
+        "Requested Flow Temperature", "temperature", "\u00b0C", 1,
+    ),
+    "setmode_dhw_temperature_setpoint": (
+        REGULATOR_MASTER, 0x08, B510_SB, (0x00,), True, 3, "d1c", 1.0,
+        "Requested DHW Temperature", "temperature", "\u00b0C", 1,
+    ),
+    # B521 `00` OMUControl (ebusd e0.omu, id_sw >= 131): request `00 <new state>
+    # ...`, response `<state> <last state> <brine outlet D2C> <air inlet D2C>
+    # <ign> <fan speed /10 rpm> <fan power %> ...`. ebusd applies an extra
+    # divider of 16 to the D2C temperatures; observed 0x0040 / 0x0086 at 9 C
+    # outdoors only make sense as plain D2C (4.0 C brine outlet, 8.4 C air inlet).
+    "omu_brine_outlet_temperature": (
+        HMU_MASTER, OMU_ADDRESS, B521_SB, (0x00,), False, 2, "d2c", 1.0,
+        "Outdoor Unit Brine Outlet Temperature", "temperature", "\u00b0C", 1,
+    ),
+    "omu_air_inlet_temperature": (
+        HMU_MASTER, OMU_ADDRESS, B521_SB, (0x00,), False, 4, "d2c", 1.0,
+        "Outdoor Unit Air Inlet Temperature", "temperature", "\u00b0C", 1,
+    ),
+    "omu_fan_speed": (
+        HMU_MASTER, OMU_ADDRESS, B521_SB, (0x00,), False, 7, "u8", 10.0,
+        "Outdoor Unit Fan Speed", None, "rpm", 0,
+    ),
+    "omu_fan_power": (
+        HMU_MASTER, OMU_ADDRESS, B521_SB, (0x00,), False, 8, "u8", 1.0,
+        "Outdoor Unit Fan Power", None, "%", 0,
+    ),
+}
+
+# Outdoor unit states (ebusd e0.omu OMUControl value list).
+OMU_STATES = {
+    0: "off", 1: "prerun", 2: "pump_prerun", 3: "ignition", 4: "on", 5: "overrun",
+    6: "fan_overrun", 7: "pump_overrun", 8: "shutdown", 9: "measure", 10: "dhw_desired",
+    11: "dhw_prerun", 12: "dhw_pump_prerun", 13: "dhw_ignition", 14: "dhw_on",
+    15: "dhw_overrun", 16: "dhw_fan_overrun", 17: "dhw_pump_overrun", 18: "dhw_shutdown",
+    34: "frost_protect",
+}
+
+# Enum text sensors from bus records.
+# name -> (source, target, sb, prefix, from_request, offset, codec, label, labels, icon)
+BUS_TEXT_REGISTERS = {
+    "setmode_heating_mode": (
+        REGULATOR_MASTER, 0x08, B510_SB, (0x00,), True, 1, "u8", "Requested Heating Mode",
+        {0: "auto", 1: "off", 2: "heat", 3: "water"}, "mdi:radiator",
+    ),
+    "omu_requested_state": (
+        HMU_MASTER, OMU_ADDRESS, B521_SB, (0x00,), True, 1, "u8", "Outdoor Unit Requested State",
+        OMU_STATES, "mdi:fan",
+    ),
+    "omu_state": (
+        HMU_MASTER, OMU_ADDRESS, B521_SB, (0x00,), False, 0, "u8", "Outdoor Unit State",
+        OMU_STATES, "mdi:fan",
+    ),
+    "omu_last_state": (
+        HMU_MASTER, OMU_ADDRESS, B521_SB, (0x00,), False, 1, "u8", "Outdoor Unit Last State",
+        OMU_STATES, "mdi:fan-clock",
+    ),
+}
+
+BUS_ICONS = {
+    "setmode_flow_temperature_setpoint": "mdi:thermometer-check",
+    "setmode_dhw_temperature_setpoint": "mdi:thermometer-water",
+    "omu_fan_speed": "mdi:fan",
+    "omu_fan_power": "mdi:fan-chevron-up",
+}
+
 # NOTE: an earlier revision listed 17 "not served" registers here. That was a
 # bug in this table's target mapping (they were read from 0x76, where they do
 # not exist) - all of them answer from the HMU at 0x08 with the IDX the spec

@@ -334,6 +334,7 @@ vaillant_heatpump:
   ebus_id: ebus_hub     # required
   address: 0x08         # optional, default 0x08 (HMU)
   update_interval: 60s  # optional, default 60s
+  passive_freshness: 25s    # optional, reuse values other masters read (0s = off)
 ```
 
 Read-only access to the heat pump management unit. Queries are spread evenly
@@ -346,6 +347,7 @@ per cycle). Each entity picks its value with exactly one selector key:
 | `register` | B509 | `54 02 00 <REG> <TYPE>` → `02 01 <REG> <TYPE> <value>` |
 | `b51a_register` | B51A | `05 <IDX> <GROUP> <REG>` → `<IDX> 08 <CLASS> <value>` (`<IDX> 01` = no value) |
 | `record_register` | B511 / B503 | fixed-layout records, one field per entity |
+| `bus_register` | B510 / B521 | fields of telegrams other masters exchange; decoded passively, never sent |
 
 ```yaml
 sensor:
@@ -367,6 +369,50 @@ text_sensor:
 
 `address:` overrides the target per entity (a few registers are answered by
 the tower at 0x76 and default there), `idx:` overrides the B51A IDX byte.
+
+### Passive monitoring
+
+Like `vaillant_vrc720`, the component decodes replies that other masters read
+from its targets: when the regulator (0x10) or the myVaillant gateway (0xF1)
+reads a B509 register, a B51A value or a B511 record that an entity
+subscribes to, the reply updates every matching entity. A query that was
+answered passively within `passive_freshness` is not polled again, which
+keeps the extra bus load low. With the hub in `listen_only` mode this is the
+only source of values, so choose selectors the other masters actually read
+(the hub's frame log shows them).
+
+`bus_register` entities read fields of telegrams that are exchanged between
+other nodes and are never polled — transmitting them would interfere with
+the system:
+
+| Selector | Telegram | Field |
+|---|---|---|
+| `setmode_heating_mode` (text) | B510 `00` SetMode, regulator → HMU | requested mode: auto/off/heat/water |
+| `setmode_flow_temperature_setpoint` | B510 `00` | requested flow temperature |
+| `setmode_dhw_temperature_setpoint` | B510 `00` | requested DHW temperature |
+| `omu_requested_state` (text) | B521 `00` OMUControl, HMU (0x03) → outdoor unit (0xE0) | state the HMU requests |
+| `omu_state`, `omu_last_state` (text) | B521 `00` reply | current and previous outdoor unit state |
+| `omu_brine_outlet_temperature` | B521 `00` reply | brine outlet temperature |
+| `omu_air_inlet_temperature` | B521 `00` reply | air inlet temperature |
+| `omu_fan_speed`, `omu_fan_power` | B521 `00` reply | fan speed (rpm) and power (%) |
+
+The B521 layout follows ebusd's `e0.omu` (`id_sw >= 131`) without its extra
+divider of 16 on the temperatures, which yields implausible values on a
+real unit. `address:` on a `record_register` selects another target, e.g.
+the B511 `01` status record the regulator reads from the tower at 0x76:
+
+```yaml
+sensor:
+  - platform: vaillant_heatpump
+    bus_register: omu_fan_speed
+  - platform: vaillant_heatpump
+    record_register: status_return_temperature
+    address: 0x76
+    name: Tower Return Temperature
+text_sensor:
+  - platform: vaillant_heatpump
+    bus_register: setmode_heating_mode
+```
 
 The catalog lives in `esphome/components/vaillant_heatpump/registers.py`. Next
 to the selectors the myVaillant gateway polls, it carries every read-only HMU
@@ -443,6 +489,27 @@ regulator's own day accounting to match, and the candidate power sub-ID is
 unconfirmed on the wire — if the target never answers, the sensor stays
 unknown and the query is retried each cycle.
 
+The component also decodes B516 replies that other masters read, so the
+sensors update in `listen_only` mode too. The myVaillant gateway reads the
+totals from the heat pump (0x08), not from the regulator, about once an hour,
+and sends a bitfield source byte (`0x42` environmental, `0x83` electrical,
+`0x84` fuel). A passive reply only matches a sensor with the same target and the
+same source byte, so configure those sensors with `source_byte`:
+
+```yaml
+vaillant_energy:
+  id: energy
+  ebus_id: ebus_hub
+  address: 0x08         # where the gateway reads the totals
+sensor:
+  - platform: vaillant_energy
+    name: Electrical Heating Total
+    statistics:
+      source_byte: 0x83
+      usage: heating
+      period: total
+```
+
 ## Development
 
 ```
@@ -462,6 +529,12 @@ uv run python tests/host_test.py
 # heat-pump host test: B509/B51A/B511/B503 decoding and query sharing
 esphome compile examples/host-heatpump-test.yaml
 uv run python tests/host_heatpump_test.py
+
+# passive test: listen-only hub, values only from foreign B509/B51A/B511/
+# B510/B521 (vaillant_heatpump) and B516 (vaillant_energy) exchanges, and the
+# hub must stay silent
+esphome compile examples/host-heatpump-passive-test.yaml
+uv run python tests/host_heatpump_passive_test.py
 
 # target firmware (config/ holds your device config + secrets.yaml)
 esphome compile config/esp32-c6-vrc720.yaml

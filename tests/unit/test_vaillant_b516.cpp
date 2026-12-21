@@ -75,6 +75,30 @@ static void test_statistics_reply() {
   CHECK(!b516_parse_statistics_reply({}).valid);
 }
 
+static void test_parse_statistics_request() {
+  // As the myVaillant gateway sends it to the heat pump: total, source byte
+  // 0x83 (electrical, bitfield kept verbatim), usage heating, no date.
+  auto req = b516_parse_statistics_request({0x10, 0x00, 0xFF, 0xFF, 0x83, 0x03, 0x00, 0x00});
+  CHECK(req.valid);
+  CHECK(req.period == 0x00);
+  CHECK(req.source == 0x83);
+  CHECK(req.usage == 0x03);
+  CHECK(req.packed_date == 0x0000);
+
+  // Round trip with the request builder, daily window with a date.
+  auto daily = b516_parse_statistics_request(b516_build_statistics_request(0x01, 0x42, 0x04, 0x3487));
+  CHECK(daily.valid);
+  CHECK(daily.period == 0x01);
+  CHECK(daily.source == 0x42);
+  CHECK(daily.usage == 0x04);
+  CHECK(daily.packed_date == 0x3487);
+
+  // Other sub-IDs and truncated requests are not statistics requests.
+  CHECK(!b516_parse_statistics_request({0x14}).valid);
+  CHECK(!b516_parse_statistics_request({0x10, 0x00, 0xFF, 0xFF, 0x83, 0x03, 0x00}).valid);
+  CHECK(!b516_parse_statistics_request({}).valid);
+}
+
 static void test_power_reply() {
   // Status byte + f32 LE (1250.0 W = 0x449C4000) + four further bytes.
   float watts = 0.0f;
@@ -90,6 +114,7 @@ int main() {
   test_pack_date();
   test_statistics_request();
   test_statistics_reply();
+  test_parse_statistics_request();
   test_power_reply();
   printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;

@@ -1,11 +1,17 @@
 #pragma once
 
-// Vaillant energy statistics component (B516, PB=0xB5 SB=0x16). (PB=0xB5 SB=0x16).
+// Vaillant energy statistics component (B516, PB=0xB5 SB=0x16).
 //
 // Polls the energy statistics service of a Vaillant regulator (sub-command
 // 0x10: cumulative watt-hours per source/usage/period) and, optionally, the
 // candidate sub-ID 0x14 "current electrical power" of a heat pump / backup
 // heater device. Values are delivered to subscribed sensor entities.
+//
+// Passive monitoring: B516 replies that other masters read (the myVaillant
+// gateway reads the totals from the heat pump about once an hour) update
+// every subscription with the same target and selector, also in listen-only
+// mode. The source byte must match verbatim: use `source_byte` for the
+// gateway's bitfield values (0x42, 0x83, ...).
 //
 // Reference: https://github.com/Project-Helianthus/helianthus-docs-ebus
 //            protocols/vaillant/ebus-vaillant-B516-energy.md
@@ -16,6 +22,7 @@
 
 #include "esphome/core/component.h"
 #include "esphome/components/ebus/ebus.h"
+#include "esphome/components/ebus/ebus_frame.h"
 #include "esphome/components/sensor/sensor.h"
 #ifdef USE_TIME
 #include "esphome/components/time/real_time_clock.h"
@@ -35,6 +42,7 @@ enum class EnergyValueState : uint8_t {
 
 class VaillantEnergy final : public PollingComponent {
  public:
+  void setup() override;
   void update() override;
   void dump_config() override;
   float get_setup_priority() const override { return setup_priority::DATA; }
@@ -52,6 +60,10 @@ class VaillantEnergy final : public PollingComponent {
                         uint16_t packed_date, bool date_fixed, uint8_t target,
                         std::function<void(EnergyValueState state, float value)> &&callback);
 
+  // Passive monitoring entry points (fed by the hub's passive decoder).
+  void handle_passive_frame(const ebus::EBUSDecodedFrame &frame);
+  void handle_passive_response(const ebus::EBUSDecodedFrame &response);
+
  protected:
   struct Subscription {
     uint8_t sub;
@@ -64,8 +76,19 @@ class VaillantEnergy final : public PollingComponent {
     std::function<void(EnergyValueState state, float value)> callback;
   };
 
+  // A request seen on the bus, waiting for the response that follows it.
+  struct PendingRequest {
+    bool active{false};
+    uint8_t src{0};
+    uint8_t dst{0};
+    std::vector<uint8_t> data;
+  };
+
   bool today_packed_(uint16_t *packed);
   void poll_one_(size_t index);
+  // Decode a reply for one subscription and deliver it to its callback.
+  void deliver_(const Subscription &sub, const std::vector<uint8_t> &data);
+  bool passive_matches_(const Subscription &sub, uint8_t target, const std::vector<uint8_t> &request);
 
   ebus::EBUSHub *hub_{nullptr};
   uint8_t address_{0x15};
@@ -74,6 +97,8 @@ class VaillantEnergy final : public PollingComponent {
 #endif
   bool time_warned_{false};
   std::vector<Subscription> subscriptions_;
+  PendingRequest pending_;
+  uint32_t stat_passive_{0};
 };
 
 // A sensor backed by one B516 query: either energy statistics (value
