@@ -279,6 +279,7 @@ void VaillantHeatPump::dump_config() {
   ESP_LOGCONFIG(TAG, "  Passive updates: %u", static_cast<unsigned>(this->stat_passive_));
 }
 
+#ifdef USE_SENSOR
 // ---- sensor entity -----------------------------------------------------------
 
 void HeatPumpSensor::setup() {
@@ -300,6 +301,9 @@ void HeatPumpSensor::on_value_(const HPReading &reading) {
   }
 }
 
+#endif  // USE_SENSOR
+
+#ifdef USE_BINARY_SENSOR
 // ---- binary sensor entity ----------------------------------------------------
 
 void HeatPumpBinarySensor::setup() {
@@ -319,6 +323,8 @@ void HeatPumpBinarySensor::on_value_(const HPReading &reading) {
       break;
   }
 }
+
+#endif  // USE_BINARY_SENSOR
 
 #ifdef USE_TEXT_SENSOR
 // ---- text sensor entity ------------------------------------------------------

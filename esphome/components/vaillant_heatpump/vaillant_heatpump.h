@@ -36,8 +36,12 @@
 #include "esphome/core/component.h"
 #include "esphome/components/ebus/ebus.h"
 #include "esphome/components/ebus/ebus_frame.h"
+#ifdef USE_BINARY_SENSOR
 #include "esphome/components/binary_sensor/binary_sensor.h"
+#endif
+#ifdef USE_SENSOR
 #include "esphome/components/sensor/sensor.h"
+#endif
 #ifdef USE_TEXT_SENSOR
 #include "esphome/components/text_sensor/text_sensor.h"
 #endif
@@ -227,6 +231,7 @@ class HeatPumpEntity {
   uint8_t target_{0};
 };
 
+#ifdef USE_SENSOR
 // A sensor backed by one selector. A reply without a value publishes NAN so
 // the entity reads "unknown" instead of a stale value.
 class HeatPumpSensor final : public sensor::Sensor, public Component, public HeatPumpEntity {
@@ -238,6 +243,9 @@ class HeatPumpSensor final : public sensor::Sensor, public Component, public Hea
   void on_value_(const HPReading &reading);
 };
 
+#endif  // USE_SENSOR
+
+#ifdef USE_BINARY_SENSOR
 // A binary sensor backed by a 0/1 selector (non-zero means active).
 class HeatPumpBinarySensor final : public binary_sensor::BinarySensor, public Component, public HeatPumpEntity {
  public:
@@ -247,6 +255,8 @@ class HeatPumpBinarySensor final : public binary_sensor::BinarySensor, public Co
  protected:
   void on_value_(const HPReading &reading);
 };
+
+#endif  // USE_BINARY_SENSOR
 
 #ifdef USE_TEXT_SENSOR
 // A text sensor backed by one selector. Three shapes share this class:

@@ -71,11 +71,7 @@ sensor:
   - platform: vaillant_heatpump
     bus_register: omu_fan_power
 
-# The component header pulls in binary_sensor, so one must be configured. Never
-# served on this simulated bus: it must stay without a state.
-binary_sensor:
-  - platform: vaillant_heatpump
-    b51a_register: heating_mode_active
+# No binary_sensor on purpose: the component must build without one.
 
 text_sensor:
   - platform: vaillant_heatpump
